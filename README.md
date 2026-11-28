@@ -6,7 +6,7 @@ The Data catalog includes records from `data/venetian_churches.csv`, `data/venet
 
 ## Run locally
 
-Requires Python 3.9 or newer; there are no Python packages to install.
+Requires Python 3.9 or newer; there are no Python packages to install
 
 1. Open a terminal in this folder.
 2. Run `python server.py` (on Windows, `py server.py` also works).
