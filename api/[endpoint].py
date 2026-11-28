@@ -12,7 +12,7 @@ import server
 
 
 def handler(request):
-    path = "/" + "/".join(request.query.get("path", []))
+    path = "/" + request.query.get("endpoint", "")
     if path == "/routes":
         return _route(request)
 
