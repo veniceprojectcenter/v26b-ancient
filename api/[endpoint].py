@@ -1,7 +1,8 @@
 import json
 import sys
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,12 +12,36 @@ if str(ROOT) not in sys.path:
 import server
 
 
-def handler(request):
-    path = "/" + request.query.get("endpoint", "")
-    if path == "/routes":
-        return _route(request)
+class handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self._dispatch()
 
-    if request.method != "GET":
+    def do_POST(self):
+        self._dispatch()
+
+    def _dispatch(self):
+        response = handle_request(self.command, self.path, self._read_body())
+        self.send_response(response["statusCode"])
+        for key, value in response["headers"].items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(response["body"].encode("utf-8"))
+
+    def _read_body(self):
+        try:
+            length = min(int(self.headers.get("Content-Length", "0")), 16_384)
+        except ValueError:
+            length = 0
+        return self.rfile.read(length) if length else b""
+
+
+def handle_request(method, request_url, body):
+    parsed = urlparse(request_url)
+    path = "/" + parsed.path.removeprefix("/api/")
+    if path == "/routes":
+        return _route(method, body)
+
+    if method != "GET":
         return _json({"error": "Method not allowed."}, 405)
 
     if path == "/health":
@@ -24,7 +49,7 @@ def handler(request):
     elif path == "/venice-history-timeline":
         payload = server.load_venice_history_timeline()
     elif path == "/today-in-venice-history":
-        dates = parse_qs(request.url.split("?", 1)[1] if "?" in request.url else "").get("date", [])
+        dates = parse_qs(parsed.query).get("date", [])
         try:
             if len(dates) != 1:
                 raise ValueError
@@ -70,11 +95,11 @@ def handler(request):
     return _json(payload)
 
 
-def _route(request):
-    if request.method != "POST":
+def _route(method, body):
+    if method != "POST":
         return _json({"error": "Method not allowed."}, 405)
     try:
-        body = request.json
+        body = json.loads(body.decode("utf-8"))
         if not isinstance(body, dict):
             return _json({"error": "Route request must be a JSON object."}, 400)
         stop_ids = body.get("stopIds")
