@@ -245,6 +245,8 @@
     ];
 
     function App() {
+      const [language, setLanguage] = useState(() => localStorage.getItem('vpc-language') || 'en');
+      const translatedOriginals = useRef(new WeakMap());
       const [dataReady, setDataReady] = useState(false);
       const [dataLoadError, setDataLoadError] = useState('');
       const [dataLoadAttempt, setDataLoadAttempt] = useState(0);
@@ -261,7 +263,6 @@
         researchHeight: 380
       });
       const [compactLayout, setCompactLayout] = useState(() => window.matchMedia('(max-width: 1023px)').matches);
-      const [googleMapTileStyle, setGoogleMapTileStyle] = useState('roadmap');
       const [selectedStopIds, setSelectedStopIds] = useState([]);
       const [draftStopIds, setDraftStopIds] = useState([]);
       const [showStopPicker, setShowStopPicker] = useState(false);
@@ -300,6 +301,48 @@
       const [selectedResearchLocation, setSelectedResearchLocation] = useState(null);
       const [showGoogleEmbedModal, setShowGoogleEmbedModal] = useState(false);
       const [highContrast, setHighContrast] = useState(false);
+
+      useEffect(() => {
+        const translations = {
+          'Ancient Venice': 'Venezia Antica', 'Venice field guide': 'Guida di Venezia',
+          'Historical & Archaeological Navigator': 'Navigatore storico e archeologico',
+          'Home': 'Inizio', 'Route Builder': 'Crea itinerario', 'Near Me (GPS)': 'Vicino a me (GPS)',
+          'Data': 'Dati', 'OpenStreetMap': 'OpenStreetMap',
+          'Venetian Monuments & Public Art': 'Monumenti e arte pubblica veneziana',
+          'Loading Venice research data...': 'Caricamento dei dati di ricerca su Venezia...',
+          'WPI Research Catalog': 'Catalogo di ricerca WPI',
+          'Search Ca\' Rezzonico, Longhena...': 'Cerca Ca\' Rezzonico, Longhena...',
+          'OpenStreetMap View': 'Mappa OpenStreetMap', 'OpenStreetMap Live View:': 'Vista OpenStreetMap dal vivo:', 'Resize landmark panel': 'Ridimensiona il pannello dei luoghi',
+          'All districts': 'Tutti i sestieri', 'Filter by district': 'Filtra per sestiere', 'Close': 'Chiudi',
+          'Build Route': 'Crea itinerario', 'Use these locations': 'Usa questi luoghi', 'Stop-Free / Accessible Stops': 'Tappe accessibili senza gradini'
+        };
+        localStorage.setItem('vpc-language', language);
+        document.documentElement.lang = language;
+        const apply = () => {
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (!translatedOriginals.current.has(node)) translatedOriginals.current.set(node, node.nodeValue || '');
+            const original = translatedOriginals.current.get(node);
+            const next = language === 'it' ? (translations[original.trim()] || original) : original;
+            if (node.nodeValue !== next) node.nodeValue = next;
+          }
+          document.querySelectorAll('[placeholder], [title], [aria-label]').forEach((el) => {
+            for (const attr of ['placeholder', 'title', 'aria-label']) {
+              if (!el.hasAttribute(attr)) continue;
+              const key = `en${attr}`;
+              if (!el.dataset[key]) el.dataset[key] = el.getAttribute(attr);
+              const original = el.dataset[key];
+              const next = language === 'it' ? (translations[original] || original) : original;
+              if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+            }
+          });
+        };
+        apply();
+        const observer = new MutationObserver(apply);
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        return () => observer.disconnect();
+      }, [language]);
 
       const [isPlayingAudio, setIsPlayingAudio] = useState(false);
       const [audioProgress, setAudioProgress] = useState(0);
@@ -632,8 +675,8 @@
         return () => window.removeEventListener('keydown', closeOnEscape);
       }, [showStopPicker]);
 
-      const googleMapsRouteUrl = useMemo(() => {
-        if (activeRouteSites.length === 0) return 'https://www.google.com/maps/place/Venice,+Italy';
+      const openStreetMapRouteUrl = useMemo(() => {
+        if (activeRouteSites.length === 0) return 'https://www.openstreetmap.org/#map=14/45.4355/12.3335';
         const startsFromCurrentLocation = routeStartFromLocation && routeStartLocation;
         const origin = startsFromCurrentLocation
           ? `${routeStartLocation.lat},${routeStartLocation.lng}`
@@ -642,8 +685,8 @@
         const waypoints = startsFromCurrentLocation
           ? activeRouteSites.slice(0, -1)
           : activeRouteSites.slice(1, -1);
-        const wps = waypoints.map((s) => `${s.lat},${s.lng}`).join('|');
-        return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}${wps ? `&waypoints=${encodeURIComponent(wps)}` : ''}&travelmode=walking`;
+        const route = [origin, ...waypoints.map((s) => `${s.lat},${s.lng}`), dest].join(';');
+        return `https://www.openstreetmap.org/directions?engine=fossgis_osrm_foot&route=${encodeURIComponent(route)}`;
       }, [activeRouteSites, routeStartFromLocation, routeStartLocation]);
 
       // Initialize Leaflet with public basemap providers.
@@ -658,20 +701,12 @@
         }
         if (leafletTileLayerRef.current) leafletMapRef.current.removeLayer(leafletTileLayerRef.current);
 
-        let tileUrl = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-        let attribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
-        if (googleMapTileStyle === 'satellite') {
-          tileUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-          attribution = 'Tiles &copy; Esri';
-        }
-        if (googleMapTileStyle === 'vintage') {
-          tileUrl = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-          attribution = '&copy; OpenStreetMap contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
-        }
-
-        leafletTileLayerRef.current = L.tileLayer(tileUrl, { maxZoom: 19, attribution }).addTo(leafletMapRef.current);
+        leafletTileLayerRef.current = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(leafletMapRef.current);
         setTimeout(() => leafletMapRef.current?.invalidateSize(), 150);
-      }, [googleMapTileStyle, dataReady]);
+      }, [dataReady]);
 
       // Render Map Layers
       useEffect(() => {
@@ -1371,14 +1406,20 @@
             <div className="flex items-center gap-1.5">
               {activeMode !== 'research-hub' && (
               <a
-                href={googleMapsRouteUrl}
+                href={openStreetMapRouteUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-600 text-white border border-emerald-400/40"
               >
-                Google Maps <Icon name="arrow" size={14} />
+                OpenStreetMap <Icon name="arrow" size={14} />
               </a>
               )}
+              <label className="flex items-center gap-1 rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-xs" aria-label="Language / Lingua">
+                <span aria-hidden="true">{language === 'it' ? '🇮🇹' : '🇬🇧'}</span>
+                <select value={language} onChange={(event) => setLanguage(event.target.value)} className="bg-transparent text-white" aria-label="Language / Lingua">
+                  <option value="en">🇬🇧 English</option><option value="it">🇮🇹 Italiano</option>
+                </select>
+              </label>
               <button
                 onClick={() => setHighContrast(!highContrast)}
                 className={`px-2 py-1.5 rounded-lg border text-xs font-semibold ${highContrast ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-200 border-slate-600'}`}
@@ -2169,8 +2210,7 @@
                   <span>{mapStatusText}</span>
                 </div>
                 <div className="map-glass pointer-events-auto flex flex-wrap items-center gap-1 bg-[#0F2C36]/95 p-1 rounded-xl border border-slate-700 shadow text-xs">
-                  <button onClick={() => setGoogleMapTileStyle('roadmap')} className={`px-2 py-1 rounded-lg font-semibold ${googleMapTileStyle === 'roadmap' ? 'bg-[#B84A39] text-white' : 'text-slate-300'}`}>Street map</button>
-                  <button onClick={() => setGoogleMapTileStyle('satellite')} className={`px-2 py-1 rounded-lg font-semibold ${googleMapTileStyle === 'satellite' ? 'bg-[#B84A39] text-white' : 'text-slate-300'}`}>Satellite</button>
+                  <span className="px-2 py-1 rounded-lg font-semibold">OpenStreetMap</span>
                   <label className="flex items-center gap-1.5 px-2 py-1 text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
@@ -2361,7 +2401,7 @@
                     </div>
                     <div className="flex items-center gap-1">
                       {activeMode !== 'research-hub' && <button onClick={() => setShowGoogleEmbedModal(true)} className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white">
-                        🌍 Google Map View
+                        🌍 OpenStreetMap View
                       </button>}
                       <button type="button" onClick={closeLocationDetails} className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white" aria-label="Close location details">
                         ✕
@@ -2735,26 +2775,26 @@
             </div>
           )}
 
-          {/* EMBEDDED GOOGLE MAPS MODAL */}
+          {/* OPENSTREETMAP LOCATION VIEW */}
           {showGoogleEmbedModal && selectedSite && !selectedResearchLocation && (
             <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
               <div className="bg-[#F9F6F0] text-[#1A252C] max-w-2xl w-full rounded-2xl shadow-2xl border border-[#D4AF37] overflow-hidden flex flex-col">
                 <div className="p-3.5 bg-[#0F2C36] text-white flex justify-between items-center">
                   <div>
-                    <h3 className="font-bold text-sm">Google Maps Live View: {selectedSite.name}</h3>
+                    <h3 className="font-bold text-sm">OpenStreetMap Live View: {selectedSite.name}</h3>
                     <p className="text-[11px] text-slate-300">{selectedSite.lat}° N, {selectedSite.lng}° E ({selectedSite.sestiere})</p>
                   </div>
                   <button onClick={() => setShowGoogleEmbedModal(false)} className="px-2.5 py-1 rounded bg-white/10 text-white text-xs">✕ Close</button>
                 </div>
                 <div className="w-full h-[380px] bg-slate-200">
                   <iframe
-                    title="Google Maps View"
+                    title="OpenStreetMap View"
                     width="100%"
                     height="100%"
                     style={{ border: 0 }}
                     loading="lazy"
                     allowFullScreen
-                    src={`https://maps.google.com/maps?q=${selectedSite.lat},${selectedSite.lng}&z=18&output=embed`}
+                    src={`https://www.openstreetmap.org/export/embed.html?bbox=${selectedSite.lng - 0.01}%2C${selectedSite.lat - 0.006}%2C${selectedSite.lng + 0.01}%2C${selectedSite.lat + 0.006}&layer=mapnik&marker=${selectedSite.lat}%2C${selectedSite.lng}`}
                   />
                 </div>
               </div>
