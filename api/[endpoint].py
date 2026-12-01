@@ -108,14 +108,16 @@ def _route(method, body):
         accessible_only = body.get("accessibleOnly", False)
         start_location = body.get("startLocation")
         use_boats = body.get("useBoats", True)
+        language = body.get("language", "en")
         if (
             not isinstance(stop_ids, list)
             or not isinstance(accessible_only, bool)
             or not isinstance(use_boats, bool)
             or ("startLocation" in body and not isinstance(start_location, dict))
+            or language not in server.ROUTE_DIRECTION_LANGUAGES
         ):
             return _json({"error": "Invalid route request."}, 400)
-        return _json(server.get_walkable_route(stop_ids, accessible_only, start_location, use_boats))
+        return _json(server.get_walkable_route(stop_ids, accessible_only, start_location, use_boats, language))
     except (ValueError, RuntimeError) as error:
         return _json({"error": str(error)}, 400 if isinstance(error, ValueError) else 502)
 

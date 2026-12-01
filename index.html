@@ -14,6 +14,7 @@
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="i18n.js"></script>
   <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body class="bg-[#F9F6F0] text-[#1A252C]">
@@ -247,8 +248,11 @@
     ];
 
     function App() {
-      const [language, setLanguage] = useState(() => localStorage.getItem('vpc-language') || 'en');
+      const [language, setLanguage] = useState(() => {
+        try { return localStorage.getItem('vpc-language') === 'it' ? 'it' : 'en'; } catch (error) { return 'en'; }
+      });
       const translatedOriginals = useRef(new WeakMap());
+      const translatedAttributes = useRef(new WeakMap());
       const [dataReady, setDataReady] = useState(false);
       const [dataLoadError, setDataLoadError] = useState('');
       const [dataLoadAttempt, setDataLoadAttempt] = useState(0);
@@ -312,44 +316,69 @@
       const [highContrast, setHighContrast] = useState(false);
 
       useEffect(() => {
-        const translations = {
-          'Ancient Venice': 'Venezia Antica', 'Venice field guide': 'Guida di Venezia',
-          'Historical & Archaeological Navigator': 'Navigatore storico e archeologico',
-          'Home': 'Inizio', 'Route Builder': 'Crea itinerario', 'Near Me (GPS)': 'Vicino a me (GPS)',
-          'Data': 'Dati', 'OpenStreetMap': 'OpenStreetMap',
-          'Venetian Monuments & Public Art': 'Monumenti e arte pubblica veneziana',
-          'Loading Venice research data...': 'Caricamento dei dati di ricerca su Venezia...',
-          'WPI Research Catalog': 'Catalogo di ricerca WPI',
-          'Search Ca\' Rezzonico, Longhena...': 'Cerca Ca\' Rezzonico, Longhena...',
-          'OpenStreetMap View': 'Mappa OpenStreetMap', 'OpenStreetMap Live View:': 'Vista OpenStreetMap dal vivo:', 'Resize landmark panel': 'Ridimensiona il pannello dei luoghi',
-          'All districts': 'Tutti i sestieri', 'Filter by district': 'Filtra per sestiere', 'Close': 'Chiudi',
-          'Build Route': 'Crea itinerario', 'Use these locations': 'Usa questi luoghi', 'Stop-Free / Accessible Stops': 'Tappe accessibili senza gradini'
-        };
-        localStorage.setItem('vpc-language', language);
+        // Interface strings live in i18n.js. Each text node and attribute keeps
+        // its English original plus the value last written here, so text that
+        // React changes later is picked up as the new original instead of being
+        // overwritten with a stale value.
+        const translate = window.VPC_I18N ? window.VPC_I18N.translate : (text) => text;
+        const TRANSLATED_ATTRIBUTES = ['placeholder', 'title', 'aria-label', 'alt'];
+        const SKIPPED_PARENTS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'NOSCRIPT']);
+        const textState = translatedOriginals.current;
+        const attributeState = translatedAttributes.current;
+        try { localStorage.setItem('vpc-language', language); } catch (error) { /* storage unavailable */ }
         document.documentElement.lang = language;
-        const apply = () => {
-          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) {
-            const node = walker.currentNode;
-            if (!translatedOriginals.current.has(node)) translatedOriginals.current.set(node, node.nodeValue || '');
-            const original = translatedOriginals.current.get(node);
-            const next = language === 'it' ? (translations[original.trim()] || original) : original;
-            if (node.nodeValue !== next) node.nodeValue = next;
-          }
-          document.querySelectorAll('[placeholder], [title], [aria-label]').forEach((el) => {
-            for (const attr of ['placeholder', 'title', 'aria-label']) {
-              if (!el.hasAttribute(attr)) continue;
-              const key = `en${attr}`;
-              if (!el.dataset[key]) el.dataset[key] = el.getAttribute(attr);
-              const original = el.dataset[key];
-              const next = language === 'it' ? (translations[original] || original) : original;
-              if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
-            }
-          });
+        document.title = translate('Ancient Venice | WPI Historical & Archaeological Navigator', language);
+
+        const translateText = (node) => {
+          if (!node.parentNode || SKIPPED_PARENTS.has(node.parentNode.nodeName)) return;
+          let state = textState.get(node);
+          if (!state || node.nodeValue !== state.written) state = { original: node.nodeValue || '' };
+          const next = translate(state.original, language);
+          state.written = next;
+          textState.set(node, state);
+          if (node.nodeValue !== next) node.nodeValue = next;
         };
-        apply();
-        const observer = new MutationObserver(apply);
-        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        const translateAttributes = (element) => {
+          let states = attributeState.get(element);
+          if (!states) {
+            states = {};
+            attributeState.set(element, states);
+          }
+          for (const attribute of TRANSLATED_ATTRIBUTES) {
+            if (!element.hasAttribute(attribute)) continue;
+            const current = element.getAttribute(attribute);
+            let state = states[attribute];
+            if (!state || current !== state.written) state = { original: current };
+            const next = translate(state.original, language);
+            state.written = next;
+            states[attribute] = state;
+            if (current !== next) element.setAttribute(attribute, next);
+          }
+        };
+        const translateTree = (root) => {
+          if (root.nodeType === Node.TEXT_NODE) return translateText(root);
+          if (root.nodeType !== Node.ELEMENT_NODE || SKIPPED_PARENTS.has(root.nodeName)) return;
+          translateAttributes(root);
+          root.querySelectorAll('[placeholder], [title], [aria-label], [alt]').forEach(translateAttributes);
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) translateText(walker.currentNode);
+        };
+
+        translateTree(document.body);
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            if (record.type === 'characterData') translateText(record.target);
+            else if (record.type === 'attributes') translateAttributes(record.target);
+            else record.addedNodes.forEach(translateTree);
+          }
+        });
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: TRANSLATED_ATTRIBUTES,
+        });
         return () => observer.disconnect();
       }, [language]);
 
@@ -1042,6 +1071,7 @@
               stopIds: orderedStopIds,
               accessibleOnly,
               useBoats,
+              language,
               ...(startLocation ? { startLocation: { lat: startLocation.lat, lng: startLocation.lng } } : {})
             })
           });
@@ -1133,6 +1163,15 @@
       useEffect(() => {
         if (dataReady && selectedStopIds.length > 0) requestWalkingRoute(selectedStopIds);
       }, [dataReady]);
+
+      // Walking directions come from the router in the chosen language, so an
+      // existing route is fetched again when the language changes.
+      const routeLanguageRef = useRef(language);
+      useEffect(() => {
+        if (routeLanguageRef.current === language) return;
+        routeLanguageRef.current = language;
+        if (dataReady && activeRouteIds.length > 0) requestWalkingRoute(selectedStopIds);
+      }, [language]);
 
       const clearActiveRoute = () => {
         routeRequestIdRef.current += 1;
@@ -1830,7 +1869,7 @@
                             <div className="mt-2 rounded-lg border border-sky-200 bg-sky-50 p-2 text-[11px]">
                               <p>Travel time is an estimate and does not include waiting for a boat. Check the boarding stop and departure time for your travel date with ACTV.</p>
                               <a
-                                href="https://orari.actv.it/?service=NAV&lang=en"
+                                href={`https://orari.actv.it/?service=NAV&lang=${language === 'it' ? 'it' : 'en'}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="mt-1 inline-block font-bold text-sky-900 underline"

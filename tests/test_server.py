@@ -216,6 +216,21 @@ class RouteTests(unittest.TestCase):
             [(site["lat"], site["lng"]) for site in load_records("sites.json") if site["id"] in selected],
         )
 
+    def test_requests_directions_in_the_selected_language(self):
+        selected = ["st-marks-basilica", "calle-dei-fuseri"]
+        mock_urlopen = mock_router_response(mocked_router_response(leg_count=1))
+        self.addCleanup(patch.stopall)
+
+        get_walkable_route(selected, language="it")
+        payload = json.loads(mock_urlopen.call_args.args[0].data)
+        self.assertEqual(payload["directions_options"]["language"], "it-IT")
+
+        patch.stopall()
+        mock_urlopen = mock_router_response(mocked_router_response(leg_count=1))
+        get_walkable_route(selected)
+        payload = json.loads(mock_urlopen.call_args.args[0].data)
+        self.assertEqual(payload["directions_options"]["language"], "en-US")
+
     def test_routes_from_current_location_to_a_single_selected_stop(self):
         selected = ["st-marks-basilica"]
         start_location = {"lat": 45.4352, "lng": 12.3352}

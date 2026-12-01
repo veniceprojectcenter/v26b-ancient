@@ -356,7 +356,12 @@ def decode_polyline(encoded, precision=6):
     return coordinates
 
 
-def get_walkable_route(stop_ids, accessible_only=False, start_location=None, use_boats=True):
+ROUTE_DIRECTION_LANGUAGES = {"en": "en-US", "it": "it-IT"}
+
+
+def get_walkable_route(
+    stop_ids, accessible_only=False, start_location=None, use_boats=True, language="en"
+):
     build_route(stop_ids, accessible_only, use_boats)
     if start_location is not None:
         if not isinstance(start_location, dict):
@@ -399,7 +404,10 @@ def get_walkable_route(stop_ids, accessible_only=False, start_location=None, use
         "costing_options": {"pedestrian": {"use_ferry": 1 if use_boats else 0}},
         "units": "kilometers",
         "shape_format": "polyline6",
-        "directions_options": {"units": "kilometers"},
+        "directions_options": {
+            "units": "kilometers",
+            "language": ROUTE_DIRECTION_LANGUAGES.get(language, "en-US"),
+        },
     }
     request = Request(
         ROUTING_URL,
@@ -615,15 +623,17 @@ class VeniceRequestHandler(SimpleHTTPRequestHandler):
             accessible_only = request.get("accessibleOnly", False)
             start_location = request.get("startLocation")
             use_boats = request.get("useBoats", True)
+            language = request.get("language", "en")
             if (
                 not isinstance(stop_ids, list)
                 or not isinstance(accessible_only, bool)
                 or not isinstance(use_boats, bool)
                 or ("startLocation" in request and not isinstance(start_location, dict))
+                or language not in ROUTE_DIRECTION_LANGUAGES
             ):
                 return self.send_json({"error": "Invalid route request."}, 400)
             return self.send_json(
-                get_walkable_route(stop_ids, accessible_only, start_location, use_boats)
+                get_walkable_route(stop_ids, accessible_only, start_location, use_boats, language)
             )
         except (json.JSONDecodeError, UnicodeDecodeError):
             return self.send_json({"error": "Request body must contain valid JSON."}, 400)
