@@ -73,6 +73,8 @@ def handle_request(method, request_url, body):
         payload = server.load_inscriptions()
     elif path == "/tassini-heritage":
         payload = server.load_tassini_heritage()
+    elif path == "/wellheads":
+        payload = server.load_wellheads()
     elif path == "/geojson":
         sites = server.load_records("sites.json")
         payload = {
