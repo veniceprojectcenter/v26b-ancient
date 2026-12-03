@@ -14,10 +14,15 @@ from server import (
     build_route,
     decode_polyline,
     get_walkable_route,
+    load_atlante_storico_pre1945_daily,
+    load_atlante_storico_pre1945_history_facts,
     load_churches,
+    load_civic_addresses,
     load_confraternities,
     load_doges,
+    load_industrial_giudecca_heritage,
     load_inscriptions,
+    load_lagoon_archaeology_sites,
     load_records,
     load_tassini_heritage,
     load_today_in_venice_history,
@@ -90,12 +95,29 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(len(route), 4)
         self.assertTrue(all(sites_by_id[site_id]["type"] != "submerged" for site_id in route))
 
-    def test_no_boat_route_rejects_landmarks_on_boat_served_islands(self):
+    def test_no_boat_route_rejects_cross_island_routes(self):
         for site_id in ("giudecca-stucky-mill", "redentore-giudecca", "murano-glass-furnaces"):
             with self.subTest(site_id=site_id), self.assertRaisesRegex(
-                ValueError, "requires a boat"
+                ValueError, "crosses between islands"
             ):
-                build_route([site_id], use_boats=False)
+                build_route(["st-marks-basilica", site_id], use_boats=False)
+
+    def test_no_boat_route_allows_stops_within_giudecca(self):
+        selected = ["giudecca-stucky-mill", "redentore-giudecca"]
+
+        self.assertEqual(build_route(selected, use_boats=False), selected)
+
+    def test_walking_route_between_giudecca_stops_does_not_require_boats(self):
+        selected = ["giudecca-stucky-mill", "redentore-giudecca"]
+        mock_urlopen = mock_router_response(mocked_router_response(leg_count=1))
+        self.addCleanup(patch.stopall)
+
+        result = get_walkable_route(selected, use_boats=False)
+
+        self.assertEqual(result["route"], selected)
+        self.assertFalse(result["legs"][0]["hasFerry"])
+        payload = json.loads(mock_urlopen.call_args.args[0].data)
+        self.assertEqual(payload["costing_options"]["pedestrian"]["use_ferry"], 0)
 
     def test_accessible_route_only_uses_step_free_stops(self):
         route = build_route(
@@ -178,6 +200,18 @@ class RouteTests(unittest.TestCase):
                 ]
             )
 
+    def test_collection_records_are_not_valid_route_stops(self):
+        collection_stops = [
+            load_industrial_giudecca_heritage()[0],
+            load_lagoon_archaeology_sites()[0],
+        ]
+
+        for location in collection_stops:
+            with self.subTest(site_id=location["id"]), self.assertRaisesRegex(
+                ValueError, "valid landmarks"
+            ):
+                build_route([location["id"]])
+
     def test_decodes_polyline6_to_latitude_longitude_pairs(self):
         points = [(45.4352, 12.3352), (45.4353, 12.3353), (45.4354, 12.3355)]
         encoded = encode_polyline(points)
@@ -206,6 +240,11 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(result["distanceKm"], 1.5)
         self.assertEqual(result["durationMinutes"], 30)
         self.assertEqual(result["legs"][0]["instructions"], ["Continue along the pedestrian path."])
+        second_stop = next(
+            site for site in load_records("sites.json")
+            if site["id"] == selected[1]
+        )
+        self.assertEqual(result["legs"][0]["toName"], second_stop["name"])
         self.assertEqual(result["legs"][0]["geometry"][0], [45.4352, 12.3352])
         request = mock_urlopen.call_args.args[0]
         payload = json.loads(request.data)
@@ -313,6 +352,86 @@ class RouteTests(unittest.TestCase):
             0,
         )
 
+    def test_route_api_resolves_ordered_civic_address_waypoints_server_side(self):
+        district_code, district_addresses = next(iter(load_civic_addresses().items()))
+        number, address_options = next(iter(district_addresses.items()))
+        suffix, expected_address = next(iter(address_options.items()))
+        selected_landmark = "st-marks-basilica"
+        start_location = {"lat": 45.4352, "lng": 12.3352}
+        mock_urlopen = mock_router_response(mocked_router_response(leg_count=2))
+        self.addCleanup(patch.stopall)
+        server = VeniceHTTPServer(("127.0.0.1", 0), VeniceRequestHandler)
+        self.addCleanup(server.server_close)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server_thread.join)
+        self.addCleanup(server.shutdown)
+
+        request = URLRequest(
+            f"http://127.0.0.1:{server.server_address[1]}/api/routes",
+            data=json.dumps(
+                {
+                    "routePoints": [
+                        {
+                            "kind": "current-location",
+                            "lat": start_location["lat"],
+                            "lng": start_location["lng"],
+                        },
+                        {"kind": "landmark", "id": selected_landmark},
+                        {
+                            "kind": "civic-address",
+                            "districtCode": district_code,
+                            "number": number,
+                            "suffix": suffix,
+                            "lat": 0,
+                            "lng": 0,
+                        },
+                    ],
+                    "accessibleOnly": False,
+                    "useBoats": True,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with request_urlopen(request) as response:
+            result = json.load(response)
+
+        landmark = next(
+            site for site in load_records("sites.json")
+            if site["id"] == selected_landmark
+        )
+        payload = json.loads(mock_urlopen.call_args.args[0].data)
+        self.assertTrue(result["startedFromCurrentLocation"])
+        self.assertEqual(result["route"], [
+            selected_landmark,
+            f"civic:{district_code}:{number}:{suffix}",
+        ])
+        self.assertEqual(
+            [point["routePointKind"] for point in result["routePoints"]],
+            ["current-location", "landmark", "civic-address"],
+        )
+        self.assertEqual(result["legs"][0]["toName"], landmark["name"])
+        self.assertEqual(
+            [(point["lat"], point["lon"]) for point in payload["locations"]],
+            [
+                (start_location["lat"], start_location["lng"]),
+                (landmark["lat"], landmark["lng"]),
+                (expected_address["lat"], expected_address["lng"]),
+            ],
+        )
+
+        lookup_request = URLRequest(
+            f"http://127.0.0.1:{server.server_address[1]}"
+            f"/api/civic-addresses?districtCode={district_code}&number={number}"
+        )
+        with request_urlopen(lookup_request) as response:
+            lookup = json.load(response)
+        self.assertIn(
+            f"civic:{district_code}:{number}:{suffix}",
+            [point["id"] for point in lookup["addresses"]],
+        )
+
     def test_returns_ferry_legs_with_their_travel_time(self):
         selected = ["st-marks-basilica", "calle-dei-fuseri", "rialto-bridge", "ca-rezzonico"]
         mock_urlopen = mock_router_response(
@@ -398,8 +517,8 @@ class ChurchDataTests(unittest.TestCase):
 
         self.assertGreater(len(churches), 0)
         self.assertEqual(churches[0]["name"], "Basilica di San Marco (St. Mark's Basilica)")
-        self.assertAlmostEqual(churches[0]["lat"], 45.4345)
-        self.assertAlmostEqual(churches[0]["lng"], 12.3397)
+        self.assertAlmostEqual(churches[0]["lat"], 45.43444)
+        self.assertAlmostEqual(churches[0]["lng"], 12.33944)
         self.assertTrue(all(church["id"] for church in churches))
         self.assertTrue(
             all(
@@ -407,6 +526,16 @@ class ChurchDataTests(unittest.TestCase):
                 for church in churches
             )
         )
+
+    def test_san_cosma_church_marker_uses_uploaded_coordinates(self):
+        church = next(
+            church
+            for church in load_churches()
+            if "Santi Cosma e Damiano" in church["name"]
+        )
+
+        self.assertAlmostEqual(church["lat"], 45.4255)
+        self.assertAlmostEqual(church["lng"], 12.3234)
 
     def test_churches_api_returns_csv_records_as_json(self):
         server = VeniceHTTPServer(("127.0.0.1", 0), VeniceRequestHandler)
@@ -616,6 +745,87 @@ class WellheadDataTests(unittest.TestCase):
         self.assertIn("supplementalFeatures", murano)
 
 
+class IndustrialGiudeccaHeritageTests(unittest.TestCase):
+    def test_industrial_heritage_loader_preserves_factory_and_reuse_details(self):
+        locations = load_industrial_giudecca_heritage()
+
+        self.assertEqual(len(locations), 54)
+        self.assertEqual(locations[0]["id"], "giudecca-industrial-001")
+        self.assertEqual(locations[0]["englishName"], "Molino Stucky")
+        self.assertEqual(locations[0]["operatingPeriod"], "1884–1957")
+        self.assertIn("Hilton Molino Stucky", locations[0]["currentUse"])
+        self.assertTrue(
+            all(
+                -90 <= location["lat"] <= 90 and -180 <= location["lng"] <= 180
+                for location in locations
+            )
+        )
+
+    def test_industrial_giudecca_heritage_api_returns_normalized_records(self):
+        server = VeniceHTTPServer(("127.0.0.1", 0), VeniceRequestHandler)
+        self.addCleanup(server.server_close)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server_thread.join)
+        self.addCleanup(server.shutdown)
+
+        with request_urlopen(
+            f"http://127.0.0.1:{server.server_address[1]}/api/industrial-giudecca-heritage"
+        ) as response:
+            locations = json.load(response)
+
+        self.assertEqual(len(locations), len(load_industrial_giudecca_heritage()))
+        self.assertIn("citation", locations[0])
+
+
+class LagoonArchaeologyTests(unittest.TestCase):
+    def test_lagoon_archaeology_loader_preserves_all_source_records(self):
+        locations = load_lagoon_archaeology_sites()
+        gna_locations = [
+            location for location in locations
+            if location["archaeologySource"] == "GNA"
+        ]
+        other_locations = [
+            location for location in locations
+            if location["archaeologySource"] == "Other archaeology"
+        ]
+
+        self.assertEqual(len(locations), 503)
+        self.assertEqual(len(gna_locations), 456)
+        self.assertEqual(len(other_locations), 47)
+        self.assertEqual(len({location["id"] for location in locations}), 503)
+        self.assertTrue(all(location["routeGroup"] == "Lagoon Archaeology" for location in locations))
+        self.assertTrue(all(location["catalogueNumber"] for location in other_locations))
+        self.assertTrue(all("waterLevelContext" in location for location in other_locations))
+        self.assertEqual(gna_locations[0]["id"], "gna-16931")
+        self.assertEqual(gna_locations[0]["name"], "Mestre")
+        self.assertIn("Roman-period coins", gna_locations[0]["description"])
+        self.assertEqual(gna_locations[0]["sourceDataset"], "01_Censimento")
+
+    def test_lagoon_archaeology_api_and_geojson_include_all_records(self):
+        server = VeniceHTTPServer(("127.0.0.1", 0), VeniceRequestHandler)
+        self.addCleanup(server.server_close)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server_thread.join)
+        self.addCleanup(server.shutdown)
+
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        with request_urlopen(f"{base_url}/api/lagoon-archaeology") as response:
+            locations = json.load(response)
+        with request_urlopen(f"{base_url}/api/geojson") as response:
+            geojson = json.load(response)
+
+        feature_ids = {feature["properties"]["id"] for feature in geojson["features"]}
+        self.assertEqual(len(locations), 503)
+        self.assertTrue(all(location["id"] in feature_ids for location in locations))
+        gna_feature = next(
+            feature for feature in geojson["features"]
+            if feature["properties"]["id"] == "gna-16931"
+        )
+        self.assertEqual(gna_feature["properties"]["archaeologySource"], "GNA")
+
+
 class TodayInVeniceHistoryTests(unittest.TestCase):
     def test_history_loader_returns_up_to_three_events_for_month_and_day(self):
         events = load_today_in_venice_history(11, 26)
@@ -669,6 +879,65 @@ class TodayInVeniceHistoryTests(unittest.TestCase):
 
         self.assertEqual(len(events), 1092)
         self.assertEqual((events[-1]["month"], events[-1]["day"]), (12, 31))
+
+
+class AtlanteStoricoDailyTests(unittest.TestCase):
+    def test_history_facts_loader_returns_the_full_atlante_dataset(self):
+        events = load_atlante_storico_pre1945_history_facts()
+
+        self.assertEqual(len(events), 1447)
+        self.assertEqual(len({(event["month"], event["day"]) for event in events}), 366)
+        self.assertEqual((events[0]["month"], events[0]["day"]), (1, 1))
+        self.assertTrue(all(event["detailedContext"] for event in events))
+
+    def test_daily_loader_returns_all_entries_for_calendar_date(self):
+        events = load_atlante_storico_pre1945_daily(1, 1)
+
+        self.assertEqual([event["year"] for event in events], [1340, 1496, 1803, 1811])
+        self.assertEqual(
+            events[0]["headline"],
+            "Scaliger Lords of Verona Admitted ad Honorem to the Great Council of Venice",
+        )
+        self.assertTrue(all(event["detailedContext"] for event in events))
+        self.assertTrue(all(event["citation"] and event["sourceDocument"] for event in events))
+
+    def test_daily_loader_supports_leap_day_and_rejects_invalid_dates(self):
+        self.assertEqual(len(load_atlante_storico_pre1945_daily(2, 29)), 4)
+        with self.assertRaisesRegex(ValueError, "valid month and day"):
+            load_atlante_storico_pre1945_daily(2, 30)
+
+    def test_daily_api_returns_atlante_events_for_requested_date(self):
+        server = VeniceHTTPServer(("127.0.0.1", 0), VeniceRequestHandler)
+        self.addCleanup(server.server_close)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server_thread.join)
+        self.addCleanup(server.shutdown)
+
+        with request_urlopen(
+            f"http://127.0.0.1:{server.server_address[1]}/api/atlante-storico-pre1945-daily?date=01-01"
+        ) as response:
+            events = json.load(response)
+
+        self.assertEqual([event["year"] for event in events], [1340, 1496, 1803, 1811])
+        self.assertEqual(events[0]["dateDisplay"], "January 1")
+        self.assertIn("detailedContext", events[0])
+
+    def test_history_facts_api_returns_the_full_atlante_dataset(self):
+        server = VeniceHTTPServer(("127.0.0.1", 0), VeniceRequestHandler)
+        self.addCleanup(server.server_close)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server_thread.join)
+        self.addCleanup(server.shutdown)
+
+        with request_urlopen(
+            f"http://127.0.0.1:{server.server_address[1]}/api/history-facts"
+        ) as response:
+            events = json.load(response)
+
+        self.assertEqual(len(events), 1447)
+        self.assertEqual(events[-1]["dateDisplay"], "December 31")
 
 
 if __name__ == "__main__":
